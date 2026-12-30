@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Endless Grid Maze Runner</title>
+<title>Corruption256</title>
 <style>
   * {
     box-sizing: border-box;
@@ -20,6 +20,7 @@
     color: #e8ecf4;
     font-family: "Courier New", Courier, monospace;
     overflow: hidden;
+    touch-action: none;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -30,24 +31,32 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    width: 100%;
-    height: 100%;
-    padding: 10px;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    padding: 0;
+    touch-action: none;
   }
   #game {
     display: block;
     box-sizing: content-box;
     background: #12121e;
-    border: 2px solid #2d4461;
-    box-shadow: 0 0 36px rgba(0, 0, 0, 0.75), 0 0 18px rgba(61, 90, 128, 0.28);
+    border-left: 2px solid #2d4461;
+    border-right: 2px solid #2d4461;
+    border-top: none;
+    border-bottom: none;
+    box-shadow: 0 0 36px rgba(0, 0, 0, 0.75), 0 0 18px rgba(61, 90, 128, 0.24);
     image-rendering: pixelated;
     image-rendering: crisp-edges;
     touch-action: none;
-    max-width: calc(100vw - 24px);
-    max-height: calc(100vh - 24px);
-    aspect-ratio: 544 / 672;
+    cursor: grab;
+    height: 100vh;
+    height: 100dvh;
+    max-width: 100vw;
     width: auto;
-    height: auto;
+  }
+  #game.dragging {
+    cursor: grabbing;
   }
   #controls-bar {
     position: fixed;
@@ -90,13 +99,14 @@
   // 1. CONSTANTS & CONFIGURATION
   // =========================================================================
   const COLS = 17;
-  const VISIBLE_ROWS = 21;
+  const MIN_VISIBLE_ROWS = 21;
   const TILE = 32;
   const WALL_DEPTH = 10;
   const CANVAS_W = COLS * TILE;          // 544
-  const CANVAS_H = VISIBLE_ROWS * TILE;  // 672
+  let CANVAS_H = MIN_VISIBLE_ROWS * TILE; // 672 (expands on tall viewports)
+  let VISIBLE_ROWS = CANVAS_H / TILE;
   const CHUNK_ROWS = 12;
-  const HUD_H = 44;
+  const HUD_H = 48;
 
   const TILE_EMPTY = 0;
   const TILE_WALL = 1;
@@ -117,7 +127,8 @@
     return a && b && a.dx === -b.dx && a.dy === -b.dy;
   }
 
-  const STORAGE_KEY = 'endless_grid_maze_best_v1';
+  const STORAGE_KEY = 'corruption256_best_v1';
+  const LEGACY_STORAGE_KEY = 'endless_grid_maze_best_v1';
 
   // Gameplay tuning
   const PLAYER_SPEED = 5.6;          // tiles/sec
@@ -133,8 +144,11 @@
   const UTILITY_MAX_DUR = 10.0;
   const UTILITY_PICKUP_EXT = 0.08;   // seconds added per dot while active
   const UTILITY_ICON_EXT = 2.5;      // seconds added per utility icon while active
-  const MAX_HAZARD_TRAIL = 10.2;     // max rows hazard may trail behind maxRow
   const MAX_ACTIVE_ENEMIES = 16;
+
+  function getMaxHazardTrail() {
+    return Math.max(10.2, VISIBLE_ROWS * 0.49);
+  }
 
   // =========================================================================
   // 2. GRAPHICS: 4-MATRIX PALETTE-SWAPPED SYSTEM & STARTUP BAKING
@@ -439,6 +453,7 @@
   }
 
   function hasClearLineOfSight(x1, y1, x2, y2) {
+    if (x1 === x2 && y1 === y2) return false;
     if (x1 === x2) {
       const step = y2 > y1 ? 1 : -1;
       for (let y = y1 + step; y !== y2; y += step) {
@@ -518,8 +533,8 @@
       worldRows.set(worldY, { tiles, utilType });
     }
 
-    // Add extra solid/corridor buffer rows below y = 2 for visual hazard rise
-    for (let y = 3; y <= 8; y++) {
+    // Add extra solid buffer rows below y = 2 so hazard covers tall viewports
+    for (let y = 3; y <= 24; y++) {
       const tiles = new Uint8Array(COLS);
       const utilType = new Array(COLS).fill(null);
       tiles.fill(TILE_WALL);
@@ -664,6 +679,8 @@
   let gameState = 'TITLE'; // 'TITLE', 'PLAYING', 'PAUSED', 'GAMEOVER'
   let score = 0;
   let bestScore = 0;
+  let newBestThisRun = false;
+  let gameOverLockTimer = 0;
   let comboCount = 0;
   let maxCombo = 0;
   let comboTimer = 0;
@@ -700,7 +717,7 @@
 
   function loadBestScore() {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
+      const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (saved) bestScore = Math.max(0, parseInt(saved, 10) || 0);
     } catch (_) {}
   }
@@ -708,6 +725,7 @@
   function saveBestScore() {
     if (score > bestScore) {
       bestScore = score;
+      newBestThisRun = true;
       try {
         localStorage.setItem(STORAGE_KEY, String(bestScore));
       } catch (_) {}
@@ -785,6 +803,8 @@
 
   function resetGame(startImmediately = false) {
     score = 0;
+    newBestThisRun = false;
+    gameOverLockTimer = 0;
     comboCount = 0;
     maxCombo = 0;
     comboTimer = 0;
@@ -794,8 +814,8 @@
     utilityTimer = 0;
     beamFireCooldown = 0;
     maxRow = 0;
-    camY = -10.5;
-    hazardRow = 5.6;
+    camY = -(VISIBLE_ROWS * 0.5);
+    hazardRow = Math.max(5.6, VISIBLE_ROWS * 0.27);
     shakeTimer = 0;
     shakeMag = 0;
     flashTimer = 0;
@@ -818,7 +838,7 @@
   }
 
   // =========================================================================
-  // 7. INPUT HANDLING (KEYBOARD + MOBILE SWIPE / TAP QUADRANTS)
+  // 7. INPUT HANDLING (KEYBOARD + UNIFIED TOUCH SWIPE & MOUSE DRAG)
   // =========================================================================
   function queueDirection(dir) {
     if (gameState === 'TITLE') {
@@ -852,7 +872,7 @@
       if (gameState === 'TITLE') {
         setGameState('PLAYING');
         ensureAudio();
-      } else if (gameState === 'GAMEOVER') {
+      } else if (gameState === 'GAMEOVER' && gameOverLockTimer <= 0) {
         resetGame(true);
         ensureAudio();
       } else if (gameState === 'PAUSED') {
@@ -870,6 +890,31 @@
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
 
+  function resizeViewport() {
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const minH = MIN_VISIBLE_ROWS * TILE;
+    // On wide screens keep crisp 544x672 filling 100% height; on tall/portrait screens
+    // expand internal canvas height so the maze still touches both top & bottom edges.
+    const targetH = Math.min(1280, Math.max(minH, Math.round(CANVAS_W * (vh / vw))));
+    if (canvas.height !== targetH || CANVAS_H !== targetH) {
+      CANVAS_H = targetH;
+      VISIBLE_ROWS = CANVAS_H / TILE;
+      canvas.width = CANVAS_W;
+      canvas.height = CANVAS_H;
+      ctx.imageSmoothingEnabled = false;
+      if (gameState === 'TITLE') {
+        camY = -(VISIBLE_ROWS * 0.5);
+        hazardRow = Math.max(5.6, VISIBLE_ROWS * 0.27);
+      }
+    }
+    const aspect = CANVAS_W / CANVAS_H;
+    const displayW = Math.min(vw, vh * aspect);
+    canvas.style.width = `${Math.round(displayW)}px`;
+    canvas.style.height = `${vh}px`;
+  }
+  window.addEventListener('resize', resizeViewport);
+
   const btnPause = document.getElementById('btn-pause');
   const btnMute = document.getElementById('btn-mute');
 
@@ -877,84 +922,127 @@
     muted = !muted;
     btnMute.textContent = muted ? 'SFX: OFF' : 'SFX: ON';
   }
-  btnMute.addEventListener('click', () => { toggleMute(); canvas.focus(); });
+  btnMute.addEventListener('click', () => {
+    toggleMute();
+    btnMute.blur();
+  });
   btnPause.addEventListener('click', () => {
     if (gameState === 'PLAYING') setGameState('PAUSED');
     else if (gameState === 'PAUSED') setGameState('PLAYING');
+    btnPause.blur();
   });
 
-  // Touch swipe + tap quadrant support
-  let touchStartX = 0;
-  let touchStartY = 0;
-  let touchConsumedSwipe = false;
+  // Unified Touch Swipe + Mouse Drag controls (works across the whole window)
+  const SWIPE_THRESHOLD = 18;
+  const FLICK_THRESHOLD = 12;
+  let activePointerId = null;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragAnchorX = 0;
+  let dragAnchorY = 0;
+  let dragConsumedSwipe = false;
+  let dragStartState = null;
 
-  canvas.addEventListener('touchstart', (e) => {
-    if (!e.touches.length) return;
-    e.preventDefault();
-    const t = e.touches[0];
-    touchStartX = t.clientX;
-    touchStartY = t.clientY;
-    touchConsumedSwipe = false;
+  // Brief on-canvas swipe chevron feedback
+  let swipeFeedback = { dir: null, timer: 0 };
 
-    if (gameState === 'TITLE') {
-      setGameState('PLAYING');
-      ensureAudio();
-    } else if (gameState === 'GAMEOVER') {
-      resetGame(true);
-      ensureAudio();
-      touchConsumedSwipe = true;
-    } else if (gameState === 'PAUSED') {
-      setGameState('PLAYING');
-      touchConsumedSwipe = true;
-    }
-  }, { passive: false });
-
-  canvas.addEventListener('touchmove', (e) => {
-    if (!e.touches.length) return;
-    e.preventDefault();
-    const t = e.touches[0];
-    const dx = t.clientX - touchStartX;
-    const dy = t.clientY - touchStartY;
-    const thresh = 20;
-    if (Math.hypot(dx, dy) >= thresh) {
-      if (Math.abs(dx) > Math.abs(dy)) {
-        queueDirection(dx > 0 ? DIRS.RIGHT : DIRS.LEFT);
-      } else {
-        queueDirection(dy > 0 ? DIRS.DOWN : DIRS.UP);
-      }
-      // Re-anchor so player can chain turns in a single continuous swipe
-      touchStartX = t.clientX;
-      touchStartY = t.clientY;
-      touchConsumedSwipe = true;
-    }
-  }, { passive: false });
-
-  canvas.addEventListener('touchend', (e) => {
-    if (touchConsumedSwipe || gameState !== 'PLAYING') return;
-    // Tap quadrant fallback relative to canvas center
-    const rect = canvas.getBoundingClientRect();
-    const cx = rect.left + rect.width * 0.5;
-    const cy = rect.top + rect.height * 0.5;
-    const dx = touchStartX - cx;
-    const dy = touchStartY - cy;
+  function dirFromDelta(dx, dy) {
     if (Math.abs(dx) > Math.abs(dy)) {
-      queueDirection(dx > 0 ? DIRS.RIGHT : DIRS.LEFT);
-    } else {
-      queueDirection(dy > 0 ? DIRS.DOWN : DIRS.UP);
+      return dx > 0 ? DIRS.RIGHT : DIRS.LEFT;
     }
-  });
+    return dy > 0 ? DIRS.DOWN : DIRS.UP;
+  }
 
-  canvas.addEventListener('mousedown', () => {
-    if (gameState === 'TITLE') {
-      setGameState('PLAYING');
-      ensureAudio();
-    } else if (gameState === 'GAMEOVER') {
-      resetGame(true);
-      ensureAudio();
-    } else if (gameState === 'PAUSED') {
-      setGameState('PLAYING');
+  function applySwipeDir(dir) {
+    queueDirection(dir);
+    swipeFeedback.dir = dir;
+    swipeFeedback.timer = 0.28;
+  }
+
+  window.addEventListener('pointerdown', (e) => {
+    // Ignore clicks/taps on HUD buttons (PAUSE / SFX)
+    if (e.target && e.target.closest && e.target.closest('#controls-bar')) return;
+    // Only primary mouse button or touch/pen
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (activePointerId !== null) return;
+
+    e.preventDefault();
+    activePointerId = e.pointerId;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    dragAnchorX = e.clientX;
+    dragAnchorY = e.clientY;
+    dragConsumedSwipe = false;
+    dragStartState = gameState;
+    canvas.classList.add('dragging');
+    ensureAudio();
+  }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== activePointerId) return;
+    e.preventDefault();
+
+    const dx = e.clientX - dragAnchorX;
+    const dy = e.clientY - dragAnchorY;
+    if (Math.hypot(dx, dy) >= SWIPE_THRESHOLD) {
+      if (gameState === 'PAUSED') {
+        setGameState('PLAYING');
+      }
+      if (gameState === 'TITLE' || gameState === 'PLAYING') {
+        applySwipeDir(dirFromDelta(dx, dy));
+      }
+      // Re-anchor so the player can chain turns continuously in one drag/swipe
+      dragAnchorX = e.clientX;
+      dragAnchorY = e.clientY;
+      dragConsumedSwipe = true;
     }
-  });
+  }, { passive: false });
+
+  function finishPointerGesture(e, cancelled = false) {
+    if (e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    canvas.classList.remove('dragging');
+    if (cancelled) return;
+
+    const totalDx = e.clientX - dragStartX;
+    const totalDy = e.clientY - dragStartY;
+    const totalDist = Math.hypot(totalDx, totalDy);
+
+    // Quick flick that ended before pointermove hit SWIPE_THRESHOLD
+    if (!dragConsumedSwipe && totalDist >= FLICK_THRESHOLD) {
+      if (gameState === 'PAUSED') setGameState('PLAYING');
+      if (gameState === 'TITLE' || gameState === 'PLAYING') {
+        applySwipeDir(dirFromDelta(totalDx, totalDy));
+        return;
+      }
+    }
+
+    // Simple tap / click without dragging
+    if (!dragConsumedSwipe) {
+      if (dragStartState === 'TITLE' && gameState === 'TITLE') {
+        setGameState('PLAYING');
+        ensureAudio();
+      } else if (dragStartState === 'GAMEOVER' && gameState === 'GAMEOVER' && gameOverLockTimer <= 0) {
+        resetGame(true);
+        ensureAudio();
+      } else if (dragStartState === 'PAUSED' && gameState === 'PAUSED') {
+        setGameState('PLAYING');
+      } else if (e.pointerType === 'touch' && gameState === 'PLAYING') {
+        // Gentle tap-quadrant fallback for touch players who tap instead of swipe
+        const rect = canvas.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        applySwipeDir(dirFromDelta(e.clientX - cx, e.clientY - cy));
+      }
+    }
+  }
+
+  window.addEventListener('pointerup', (e) => finishPointerGesture(e, false));
+  window.addEventListener('pointercancel', (e) => finishPointerGesture(e, true));
+
+  // Prevent browser native drag/scroll on touch devices
+  canvas.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+  canvas.addEventListener('dragstart', (e) => e.preventDefault());
 
   // =========================================================================
   // 8. GRID MOVEMENT, CORNERING & WRAP-AROUND TUNNELS
@@ -1338,6 +1426,23 @@
     }
   }
 
+  function resetEnemyStateAfterVuln(e) {
+    e.vulnerable = false;
+    if (e.type === 'charger') {
+      e.state = 'IDLE';
+      e.stateTimer = 0.25;
+      e.x = Math.round(e.x);
+      e.y = Math.round(e.y);
+    } else if (e.type === 'sleeper') {
+      e.state = 'SLEEPING';
+      e.stateTimer = 1.0;
+      e.x = Math.round(e.x);
+      e.y = Math.round(e.y);
+    } else {
+      e.state = 'ACTIVE';
+    }
+  }
+
   function activatePowerPellet() {
     score += 50;
     saveBestScore();
@@ -1345,8 +1450,12 @@
     vulnKillStreak = 0;
     for (const e of enemies) {
       e.vulnerable = true;
-      if (e.state === 'CHARGING' || e.state === 'WAKING') {
-        e.state = 'ACTIVE';
+      if (e.type === 'charger') {
+        e.state = 'IDLE';
+        e.stateTimer = 0;
+      } else if (e.type === 'sleeper') {
+        e.state = 'SLEEPING';
+        e.stateTimer = 0;
       }
     }
     addPopup(player.x, player.y - 0.6, 'POWER!', '#98f5ff', 0.9);
@@ -1445,36 +1554,65 @@
 
     for (let i = beams.length - 1; i >= 0; i--) {
       const b = beams[i];
-      b.x += b.dx * b.speed * dt;
-      b.y += b.dy * b.speed * dt;
       b.life -= dt;
-
-      const gx = Math.round(b.x);
-      const gy = Math.round(b.y);
-      if (b.life <= 0 || gx < 0 || gx >= COLS || getTile(gx, gy) === TILE_WALL) {
-        spawnBurst(b.x, b.y, '#4cc9f0', 5);
+      if (b.life <= 0) {
         beams.splice(i, 1);
         continue;
       }
 
-      // Check enemy hit
-      for (let j = enemies.length - 1; j >= 0; j--) {
-        const e = enemies[j];
-        if (Math.hypot(e.x - b.x, e.y - b.y) < 0.65) {
-          score += 150;
-          saveBestScore();
-          spawnBurst(e.x, e.y, '#4cc9f0', 12);
-          addPopup(e.x, e.y, '+150', '#4cc9f0', 0.75);
-          triggerShake(2.5, 0.12);
-          playTone(340, 0.08, 'square', 0.05, 110);
-          enemies.splice(j, 1);
+      // Sub-step beam so high velocity never tunnels past walls or enemies
+      const totalDist = b.speed * dt;
+      const steps = Math.max(1, Math.ceil(totalDist / 0.25));
+      const stepDist = totalDist / steps;
+      let destroyed = false;
+
+      for (let s = 0; s < steps && !destroyed; s++) {
+        b.x += b.dx * stepDist;
+        b.y += b.dy * stepDist;
+
+        const gy = Math.round(b.y);
+        if (b.x < -0.5 || b.x > COLS - 0.5) {
+          const row = getRow(gy);
+          if (row && row.tiles[0] === TILE_WARP && row.tiles[COLS - 1] === TILE_WARP) {
+            wrapEntityHorizontal(b);
+          } else {
+            spawnBurst(b.x, b.y, '#4cc9f0', 5);
+            destroyed = true;
+            break;
+          }
         }
+
+        const gx = Math.round(b.x);
+        if (gx < 0 || gx >= COLS || getTile(gx, gy) === TILE_WALL) {
+          spawnBurst(b.x, b.y, '#4cc9f0', 5);
+          destroyed = true;
+          break;
+        }
+
+        // Check enemy hit
+        for (let j = enemies.length - 1; j >= 0; j--) {
+          const e = enemies[j];
+          if (Math.hypot(e.x - b.x, e.y - b.y) < 0.65) {
+            score += 150;
+            saveBestScore();
+            spawnBurst(e.x, e.y, '#4cc9f0', 12);
+            addPopup(e.x, e.y, '+150', '#4cc9f0', 0.75);
+            triggerShake(2.5, 0.12);
+            playTone(340, 0.08, 'square', 0.05, 110);
+            enemies.splice(j, 1);
+          }
+        }
+      }
+
+      if (destroyed) {
+        beams.splice(i, 1);
       }
     }
   }
 
   function endRun(reason) {
     setGameState('GAMEOVER');
+    gameOverLockTimer = 0.4;
     deathReason = reason;
     saveBestScore();
     triggerShake(7, 0.35);
@@ -1498,6 +1636,9 @@
     if (flashTimer > 0) {
       flashTimer = Math.max(0, flashTimer - dt);
     }
+    if (swipeFeedback.timer > 0) {
+      swipeFeedback.timer = Math.max(0, swipeFeedback.timer - dt);
+    }
 
     // Update particles & popups even on game over so death burst animates
     for (let i = particles.length - 1; i >= 0; i--) {
@@ -1512,6 +1653,10 @@
       pop.y -= 1.3 * dt;
       pop.life -= dt;
       if (pop.life <= 0) popups.splice(i, 1);
+    }
+
+    if (gameOverLockTimer > 0) {
+      gameOverLockTimer = Math.max(0, gameOverLockTimer - dt);
     }
 
     if (gameState !== 'PLAYING') return;
@@ -1530,7 +1675,7 @@
       if (vulnTimer <= 0) {
         vulnTimer = 0;
         vulnKillStreak = 0;
-        for (const e of enemies) e.vulnerable = false;
+        for (const e of enemies) resetEnemyStateAfterVuln(e);
       }
     }
 
@@ -1570,8 +1715,9 @@
       hazardRow -= hazardSpeed * dt;
 
       // Clamp maximum trailing distance below maxRow
-      if (hazardRow - maxRow > MAX_HAZARD_TRAIL) {
-        hazardRow = maxRow + MAX_HAZARD_TRAIL;
+      const maxTrail = getMaxHazardTrail();
+      if (hazardRow - maxRow > maxTrail) {
+        hazardRow = maxRow + maxTrail;
       }
     }
 
@@ -1632,7 +1778,7 @@
     }
 
     // Camera never scrolls downward
-    const desiredCamY = maxRow - 9.2;
+    const desiredCamY = maxRow - (VISIBLE_ROWS * 0.44);
     if (desiredCamY < camY) {
       camY += (desiredCamY - camY) * Math.min(1, dt * 8.5);
     }
@@ -1750,7 +1896,6 @@
 
     for (const e of enemies) {
       if (e.y < minVisRow - 1 || e.y > maxVisRow + 1) continue;
-      const sx = worldToScreenX(e.x);
       const sy = worldToScreenY(e.y);
       const sz = 28;
       const off = (TILE - sz) >> 1;
@@ -1768,24 +1913,31 @@
         }
       }
 
-      // Subtle contact shadow
-      ctx.fillStyle = 'rgba(0,0,0,0.35)';
-      ctx.fillRect(sx + 6, sy + TILE - 7, TILE - 12, 4);
+      const drawEnemyAt = (ex) => {
+        const sx = worldToScreenX(ex);
+        // Subtle contact shadow
+        ctx.fillStyle = 'rgba(0,0,0,0.35)';
+        ctx.fillRect(sx + 6, sy + TILE - 7, TILE - 12, 4);
 
-      ctx.drawImage(STAMP_CACHE[stampKey] || STAMP_CACHE.enemy_chaser, sx + off, sy + off - 3 + bob, sz, sz);
+        ctx.drawImage(STAMP_CACHE[stampKey] || STAMP_CACHE.enemy_chaser, sx + off, sy + off - 3 + bob, sz, sz);
 
-      // Subtle charge telegraph on charging enemies
-      if (!e.vulnerable && e.type === 'charger' && e.state === 'CHARGING') {
-        ctx.fillStyle = 'rgba(247, 127, 0, 0.35)';
-        ctx.fillRect(sx + 2, sy + 2, TILE - 4, TILE - 4);
-      }
+        // Subtle charge telegraph on charging enemies
+        if (!e.vulnerable && e.type === 'charger' && e.state === 'CHARGING') {
+          ctx.fillStyle = 'rgba(247, 127, 0, 0.35)';
+          ctx.fillRect(sx + 2, sy + 2, TILE - 4, TILE - 4);
+        }
 
-      // Subtle frost highlight when frozen
-      if (isFrozen) {
-        ctx.strokeStyle = 'rgba(144, 224, 239, 0.75)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(sx + 3, sy + 1, TILE - 6, TILE - 6);
-      }
+        // Subtle frost highlight when frozen
+        if (isFrozen) {
+          ctx.strokeStyle = 'rgba(144, 224, 239, 0.75)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(sx + 3, sy + 1, TILE - 6, TILE - 6);
+        }
+      };
+
+      drawEnemyAt(e.x);
+      if (e.x < 0.5) drawEnemyAt(e.x + COLS);
+      if (e.x > COLS - 1.5) drawEnemyAt(e.x - COLS);
     }
 
     // Player (draw wrapped duplicate if straddling tunnel edge)
@@ -1818,6 +1970,19 @@
           const ix = sx + TILE / 2 + player.queuedDir.dx * 15 - 2;
           const iy = sy + TILE / 2 - 2 + player.queuedDir.dy * 15 - 2;
           ctx.fillRect(Math.round(ix), Math.round(iy), 4, 4);
+        }
+
+        // Brief swipe/drag directional pulse around the player
+        if (swipeFeedback.timer > 0 && swipeFeedback.dir) {
+          const alpha = Math.min(1, swipeFeedback.timer / 0.28);
+          const d = swipeFeedback.dir;
+          const cxp = sx + TILE / 2 + d.dx * (18 + (1 - alpha) * 8);
+          const cyp = sy + TILE / 2 - 2 + d.dy * (18 + (1 - alpha) * 8);
+          ctx.save();
+          ctx.globalAlpha = alpha * 0.85;
+          ctx.fillStyle = '#ffd166';
+          ctx.fillRect(Math.round(cxp) - 3, Math.round(cyp) - 3, 6, 6);
+          ctx.restore();
         }
       };
 
@@ -1859,7 +2024,8 @@
             const stamp = isFrozen
               ? STAMP_CACHE.hazard_frozen
               : (hash === 0 ? STAMP_CACHE.hazard_static_alt : STAMP_CACHE.hazard_static);
-            ctx.drawImage(stamp, sx, edgeY, TILE, TILE);
+            const srcH = Math.max(1, Math.round((h / TILE) * 8));
+            ctx.drawImage(stamp, 0, 0, 8, srcH, sx, edgeY, TILE, h);
           }
         } else {
           const stamp = isFrozen
@@ -1900,46 +2066,57 @@
 
     ctx.restore();
 
-    // LAYER 6: MINIMAL HUD
-    renderHUD();
-
     // Overlays for Title / Pause / Game Over
     if (gameState === 'TITLE') renderTitleOverlay();
     else if (gameState === 'PAUSED') renderPauseOverlay();
     else if (gameState === 'GAMEOVER') renderGameOverOverlay();
+
+    // LAYER 6: MINIMAL HUD (floats seamlessly over top edge)
+    renderHUD();
   }
 
   function renderHUD() {
-    // Top translucent bar
-    ctx.fillStyle = 'rgba(11, 11, 20, 0.86)';
-    ctx.fillRect(0, 0, CANVAS_W, HUD_H);
-    ctx.fillStyle = '#2d4461';
-    ctx.fillRect(0, HUD_H - 2, CANVAS_W, 2);
+    // Soft translucent top fade so the maze visibly scrolls right off the top edge
+    const grad = ctx.createLinearGradient(0, 0, 0, HUD_H + 14);
+    grad.addColorStop(0, 'rgba(11, 11, 20, 0.86)');
+    grad.addColorStop(0.72, 'rgba(11, 11, 20, 0.58)');
+    grad.addColorStop(1, 'rgba(11, 11, 20, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, CANVAS_W, HUD_H + 14);
 
     // Score (left)
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#8fa6c2';
     ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillText('SCORE', 13, 15);
+    ctx.fillStyle = '#9bb4d1';
     ctx.fillText('SCORE', 12, 14);
-    ctx.fillStyle = '#ffffff';
+
     ctx.font = 'bold 18px "Courier New", monospace';
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillText(String(score).padStart(6, '0'), 13, 35);
+    ctx.fillStyle = '#ffffff';
     ctx.fillText(String(score).padStart(6, '0'), 12, 34);
 
     // Combo Counter (center)
     ctx.textAlign = 'center';
     const comboPct = comboTimer > 0 ? Math.max(0, comboTimer / COMBO_WINDOW) : 0;
-    ctx.fillStyle = comboCount >= 200 ? '#ffd166' : '#8fa6c2';
     ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillText('COMBO CHAIN', CANVAS_W / 2 + 1, 15);
+    ctx.fillStyle = comboCount >= 200 ? '#ffd166' : '#9bb4d1';
     ctx.fillText('COMBO CHAIN', CANVAS_W / 2, 14);
 
-    ctx.fillStyle = comboCount > 0 ? '#ffd166' : '#55657d';
     ctx.font = 'bold 16px "Courier New", monospace';
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillText(`${comboCount} / ${COMBO_BURST_TARGET}`, CANVAS_W / 2 + 1, 32);
+    ctx.fillStyle = comboCount > 0 ? '#ffd166' : '#7a8da6';
     ctx.fillText(`${comboCount} / ${COMBO_BURST_TARGET}`, CANVAS_W / 2, 31);
 
     // Combo timer bar
     const barW = 136;
     const barX = (CANVAS_W - barW) / 2;
-    ctx.fillStyle = '#1b1b2e';
+    ctx.fillStyle = 'rgba(27, 27, 46, 0.85)';
     ctx.fillRect(barX, 36, barW, 4);
     if (comboPct > 0) {
       ctx.fillStyle = comboCount >= 200 ? '#ff5983' : '#ffd166';
@@ -1948,11 +2125,16 @@
 
     // Best Score (right)
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#8fa6c2';
     ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillText('BEST', CANVAS_W - 11, 15);
+    ctx.fillStyle = '#9bb4d1';
     ctx.fillText('BEST', CANVAS_W - 12, 14);
-    ctx.fillStyle = '#f2cc8f';
+
     ctx.font = 'bold 18px "Courier New", monospace';
+    ctx.fillStyle = '#0b0b14';
+    ctx.fillText(String(bestScore).padStart(6, '0'), CANVAS_W - 11, 35);
+    ctx.fillStyle = '#f2cc8f';
     ctx.fillText(String(bestScore).padStart(6, '0'), CANVAS_W - 12, 34);
 
     // Active utility & vulnerability pills directly under HUD
@@ -2003,26 +2185,28 @@
   }
 
   function renderTitleOverlay() {
-    ctx.fillStyle = 'rgba(11, 11, 20, 0.78)';
-    ctx.fillRect(0, HUD_H, CANVAS_W, CANVAS_H - HUD_H);
+    ctx.fillStyle = 'rgba(11, 11, 20, 0.74)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
     const cx = CANVAS_W / 2;
+    const baseY = Math.max(118, Math.round((CANVAS_H - 450) / 2) + 46);
     ctx.textAlign = 'center';
 
+    ctx.fillStyle = '#ff5983';
+    ctx.font = 'bold 38px "Courier New", monospace';
+    ctx.fillText('CORRUPTION', cx, baseY);
     ctx.fillStyle = '#ffd166';
-    ctx.font = 'bold 30px "Courier New", monospace';
-    ctx.fillText('ENDLESS GRID', cx, 148);
-    ctx.fillStyle = '#4cc9f0';
-    ctx.fillText('MAZE RUNNER', cx, 184);
+    ctx.font = 'bold 34px "Courier New", monospace';
+    ctx.fillText('256', cx, baseY + 38);
 
     ctx.fillStyle = '#c5d4e8';
     ctx.font = '13px "Courier New", monospace';
-    ctx.fillText('Climb endlessly. Outrun the rising glitch.', cx, 220);
-    ctx.fillText('Chain 256 dots for a massive score burst!', cx, 240);
+    ctx.fillText('Climb endlessly. Outrun the rising glitch.', cx, baseY + 70);
+    ctx.fillText('Chain 256 dots for a massive score burst!', cx, baseY + 90);
 
     // Compact visual legend using baked stamps
     const boxX = 56;
-    const boxY = 268;
+    const boxY = baseY + 118;
     const boxW = CANVAS_W - 112;
     const boxH = 222;
     ctx.fillStyle = 'rgba(22, 22, 37, 0.92)';
@@ -2073,17 +2257,17 @@
     // Controls prompt
     const blink = Math.floor(gameTime * 2.5) % 2 === 0;
     ctx.fillStyle = blink ? '#ffd166' : '#ffffff';
-    ctx.font = 'bold 16px "Courier New", monospace';
-    ctx.fillText('PRESS ARROWS / WASD / SPACE OR SWIPE', cx, 548);
+    ctx.font = 'bold 15px "Courier New", monospace';
+    ctx.fillText('SWIPE, DRAG MOUSE, OR USE ARROWS / WASD', cx, boxY + boxH + 54);
 
     ctx.fillStyle = '#8fa6c2';
     ctx.font = '12px "Courier New", monospace';
-    ctx.fillText('P: Pause   |   M: Toggle SFX', cx, 580);
+    ctx.fillText('P: Pause   |   M: Toggle SFX', cx, boxY + boxH + 84);
   }
 
   function renderPauseOverlay() {
     ctx.fillStyle = 'rgba(11, 11, 20, 0.72)';
-    ctx.fillRect(0, HUD_H, CANVAS_W, CANVAS_H - HUD_H);
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#ffd166';
     ctx.font = 'bold 30px "Courier New", monospace';
@@ -2094,22 +2278,23 @@
   }
 
   function renderGameOverOverlay() {
-    ctx.fillStyle = 'rgba(11, 11, 20, 0.82)';
-    ctx.fillRect(0, HUD_H, CANVAS_W, CANVAS_H - HUD_H);
+    ctx.fillStyle = 'rgba(11, 11, 20, 0.80)';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
     const cx = CANVAS_W / 2;
+    const baseY = Math.max(170, Math.round((CANVAS_H - 340) / 2) + 40);
     ctx.textAlign = 'center';
 
     ctx.fillStyle = '#ff5983';
     ctx.font = 'bold 34px "Courier New", monospace';
-    ctx.fillText('GAME OVER', cx, 210);
+    ctx.fillText('GAME OVER', cx, baseY);
 
     ctx.fillStyle = '#f2cc8f';
     ctx.font = 'bold 13px "Courier New", monospace';
-    ctx.fillText(deathReason, cx, 244);
+    ctx.fillText(deathReason, cx, baseY + 34);
 
     // Stats card
-    const bx = 104, by = 274, bw = CANVAS_W - 208, bh = 166;
+    const bx = 104, by = baseY + 64, bw = CANVAS_W - 208, bh = 166;
     ctx.fillStyle = 'rgba(22, 22, 37, 0.94)';
     ctx.fillRect(bx, by, bw, bh);
     ctx.strokeStyle = '#ff5983';
@@ -2138,7 +2323,7 @@
     }
 
     ctx.textAlign = 'center';
-    if (score > 0 && score >= bestScore) {
+    if (newBestThisRun) {
       ctx.fillStyle = '#06d6a0';
       ctx.font = 'bold 14px "Courier New", monospace';
       ctx.fillText('NEW HIGH SCORE!', cx, by + bh + 28);
@@ -2165,6 +2350,7 @@
   }
 
   loadBestScore();
+  resizeViewport();
   resetGame(false);
   requestAnimationFrame(frame);
 })();
